@@ -9,6 +9,8 @@ from election.models import custom_model
 from election.models.config import PARTIES
 
 
+# Fit a fresh model with one set of settings, predict winners and score rows with
+# known outcomes. The built-in adapter functions call this.
 def evaluate_fit(factory, train_data, test_data, hyperparameters, *, metadata,
                  context=None, return_details=False, output_dir=None, return_model=False):
     """Return numbers/dicts, optionally exposing the final model for persistence."""
@@ -50,6 +52,8 @@ def evaluate_fit(factory, train_data, test_data, hyperparameters, *, metadata,
     return details if return_details else accuracy
 
 
+# Write the seat-level predictions to a CSV file. The shared scoring function calls
+# this when given an output folder.
 def export_predictions(data, predicted, output_dir, model_id):
     """Optional constituency reports stay on disk, never in MLflow."""
     output = Path(output_dir)
@@ -59,6 +63,8 @@ def export_predictions(data, predicted, output_dir, model_id):
     export.to_csv(output / 'test_predictions.csv', index=False)
 
 
+# Draw a chart of predicted versus actual parties. The shared scoring function
+# builds it when returning the final fitted model for tracking.
 def confusion_matrix_figure(data, predicted, model_id):
     """Build a final evaluation figure without writing local matrix files."""
     from matplotlib.figure import Figure

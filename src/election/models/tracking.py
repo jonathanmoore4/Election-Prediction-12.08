@@ -14,11 +14,15 @@ from election.models.config import MODEL_COMPARISON_SCHEDULE
 from election.models.evaluation import json_value
 
 
+# Create labels linking a saved result to the pipeline execution that produced it.
+# The result-writing functions add these labels in MLflow.
 def lineage_tags(tracking):
     execution_id = (tracking or {}).get('execution_id')
     return {'execution_id': execution_id, 'mlflow.parentRunId': execution_id} if execution_id else {}
 
 
+# Create the MLflow run that groups one pipeline command and record how it ended.
+# The command wrapper uses this and reuses the group for calls already inside it.
 @contextmanager
 def execution_scope(execution_type, tracking):
     """Group one invocation; reused evaluations stay under their original parents."""
@@ -46,8 +50,14 @@ def execution_scope(execution_type, tracking):
         'record_type': 'execution-v1', 'execution_type': execution_type})
 
 
+# Build the wrapper used above the pipeline's evaluate, compare, final and all
+# functions so their results can be grouped in MLflow.
 def tracked_execution(execution_type):
+    # Take the pipeline function marked for tracking and replace it with the wrapper
+    # below.
     def decorate(function):
+        # Run the marked pipeline function with its MLflow group details. An
+        # unrecorded comparison calls the original function directly.
         @wraps(function)
         def wrapped(*args, **kwargs):
             if kwargs.get('record') is False:
@@ -59,6 +69,8 @@ def tracked_execution(execution_type):
     return decorate
 
 
+# Save a short JSON summary of data preparation or model selection. The pipeline
+# calls this after those stages.
 def log_stage_result(result, *, role, tracking):
     """Save a preparation or comparison snapshot and refresh its status group."""
     client, experiment_id = _client(tracking)
@@ -85,6 +97,8 @@ def log_stage_result(result, *, role, tracking):
     return run_id
 
 
+# Connect to the configured MLflow server and find or create the experiment. The
+# tracking functions use this to read and write runs.
 def _client(tracking):
     settings = tracking or {}
     uri = settings.get('tracking_uri') or os.environ.get('MLFLOW_TRACKING_URI') or 'http://127.0.0.1:5000'
@@ -97,10 +111,15 @@ def _client(tracking):
     return client, experiment_id
 
 
+# Make a fingerprint of the election schedule. Compatibility checks use it to tell
+# whether two runs followed the same schedule.
 def schedule_identity(schedule):
     return sha256(json.dumps(json_value(schedule), sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+# Collect the dataset, schedule, target, scoring and evaluation rules that must
+# match. The pipeline uses these to compare runs and check the chosen run before
+# evaluating 2024.
 def compatibility_fields(metadata, schedule=MODEL_COMPARISON_SCHEDULE):
     """Match data, full schedule, target, scoring and the evaluation procedure."""
     return dict(data_id=metadata['data_id'], schedule_id=schedule_identity(schedule),
@@ -108,11 +127,15 @@ def compatibility_fields(metadata, schedule=MODEL_COMPARISON_SCHEDULE):
                 evaluation_protocol=metadata['evaluation_protocol'])
 
 
+# Check that a score is a real number from zero to one. The MLflow record checks use
+# this before accepting stored scores.
 def _valid_accuracy(value):
     return (not isinstance(value, bool) and isinstance(value, (float, int))
             and math.isfinite(value) and 0 <= value <= 1)
 
 
+# Check that the record has every required election, valid scores and the correct
+# averages. Tracking uses this when writing or reading an evaluation.
 def validate_evaluation(result):
     expected = {str(year) for year in result['schedule']['outer_elections']}
     actual = {str(year) for year in result['outer_results']}
@@ -141,6 +164,8 @@ def validate_evaluation(result):
         raise ValueError('Outer mean must give every election equal weight.')
 
 
+# Mark the newest successful run as Current and older runs in its group as Old.
+# Tracking calls this after saving a successful run.
 def _refresh_result_status(client, experiment_id, tags):
     """Label latest successful results independently of comparison compatibility."""
     record_type = tags['record_type']
@@ -170,6 +195,9 @@ def _refresh_result_status(client, experiment_id, tags):
             client.set_tag(run.info.run_id, 'result_status', status)
 
 
+# Write an evaluation's scores and settings to MLflow. The evaluator calls this
+# after scoring all elections, and the 2024 run can also save the fitted model and
+# confusion matrix.
 def log_evaluation_result(result, *, tracking, fitted_model=None, confusion_matrix_figure=None):
     """Record compact summaries and, for final evaluation only, the fitted model."""
     value = json_value(result)
@@ -255,6 +283,8 @@ def log_evaluation_result(result, *, tracking, fitted_model=None, confusion_matr
     return run_id
 
 
+# Open one completed run's evaluation.json and check it against the MLflow labels
+# and metrics. The run lookup functions use this before returning a record.
 def _read_completed(client, run):
     if run.info.status != 'FINISHED' or run.data.tags.get('record_complete') != 'true' or run.info.end_time is None:
         raise ValueError('Run is not a completed evaluation.')
@@ -278,11 +308,15 @@ def _read_completed(client, run):
     return result
 
 
+# Load one evaluation by its MLflow run ID. The final stage uses this to retrieve
+# the chosen historical run.
 def read_evaluation(run_id, *, tracking):
     client, _ = _client(tracking)
     return _read_completed(client, client.get_run(run_id))
 
 
+# Find the newest completed evaluation that matches the comparison rules for each
+# requested model. compare_models uses the records returned here.
 def latest_completed_evaluations(*, model_ids, compatibility, tracking):
     """Read newest compatible historical run per model; never select by score."""
     if not model_ids or len(set(model_ids)) != len(model_ids):

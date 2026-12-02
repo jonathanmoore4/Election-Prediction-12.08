@@ -18,10 +18,11 @@ from election.models.tracking import (
 )
 from election.pipeline.preparation import run_preparation, load_prepared, prepared_locations
 
+# The full pipeline uses this to locate its default output folder.
 PROJECT_ROOT = paths.project_root()
 
-# Only wiring: functions, candidate dictionaries and metadata live in each model
-# module. Existing candidate order also determines exact model-selection ties.
+# Look up each model’s module, scoring function and settings to try. When using
+# the default model list, the earlier entry wins if two models score equally.
 MODEL_MODULES = {
     'xgboost': ('xgboost_model', 'XGBoost', 'xgboosthyperparameters'),
     'random_forest': ('random_forest', 'RandomForest', 'randomforesthyperparameters'),
@@ -34,6 +35,8 @@ MODEL_MODULES = {
 }
 
 
+# Load the function, settings to try and training notes for a named adapter.
+# Historical and final evaluation use this to get the model they need.
 def model_functions(model_id):
     try:
         module_name, function_name, candidates_name = MODEL_MODULES[model_id]
@@ -43,6 +46,8 @@ def model_functions(model_id):
     return getattr(module, function_name), deepcopy(getattr(module, candidates_name)), deepcopy(module.TRAINING_METADATA)
 
 
+# Choose the default model list or check the requested names. The historical
+# evaluation and comparison stages use the resulting list.
 def _model_ids(model_ids):
     ids = list(MODEL_MODULES) if model_ids is None else list(model_ids)
     if not ids or len(set(ids)) != len(ids) or set(ids) - set(MODEL_MODULES):
@@ -50,6 +55,8 @@ def _model_ids(model_ids):
     return ids
 
 
+# Collect the prepared data's identity and the shared evaluation rules. The pipeline
+# uses these to record results and check which runs can be compared.
 def _data_metadata(locations):
     if not locations.get('data_id'):
         raise ValueError('Comparison requires a data_id; use a prepared manifest or evaluate the data first.')
@@ -59,6 +66,8 @@ def _data_metadata(locations):
                 evaluation_protocol=EVALUATION_PROTOCOL)
 
 
+# Run the historical election evaluation for each requested model. The evaluate
+# command and full pipeline call this.
 @tracked_execution('evaluate')
 def evaluate_models(prepared_data, *, model_ids=None, tracking=None, verbose=True,
                     n_trials=30, random_seed=42):
@@ -75,6 +84,8 @@ def evaluate_models(prepared_data, *, model_ids=None, tracking=None, verbose=Tru
     return results
 
 
+# Rank the saved historical results for this prepared dataset. The compare command
+# and final evaluation use this to find the winning run.
 @tracked_execution('compare')
 def compare_recorded(prepared_data, *, model_ids=None, tracking=None, record=True):
     """Read the manifest and MLflow only; never load rows or start training."""
@@ -87,6 +98,8 @@ def compare_recorded(prepared_data, *, model_ids=None, tracking=None, record=Tru
     return comparison
 
 
+# Retrieve the chosen historical run and use its search settings to tune on earlier
+# elections and score 2024. The final command and full pipeline call this.
 @tracked_execution('final')
 def evaluate_final(prepared_data, *, selection_run_id=None, source_run_ids=None,
                    comparison_run_id=None, model_ids=None,
@@ -126,6 +139,8 @@ def evaluate_final(prepared_data, *, selection_run_id=None, source_run_ids=None,
     return result
 
 
+# Run preparation or load prepared data, then evaluate, compare and score 2024. The
+# all command calls this.
 @tracked_execution('all')
 def run_pipeline(config=None, *, output_dir=None, model_ids=None, prepared_data=None,
                  reuse_evaluations=False, final_evaluation=True, tracking=None, verbose=True,
@@ -164,6 +179,8 @@ def run_pipeline(config=None, *, output_dir=None, model_ids=None, prepared_data=
                 final_evaluation=final, status='complete')
 
 
+# Read the command-line arguments and send the request to the appropriate stage.
+# Python calls this when the pipeline module is run as a program.
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=['prepare', 'evaluate', 'compare', 'final', 'all'])

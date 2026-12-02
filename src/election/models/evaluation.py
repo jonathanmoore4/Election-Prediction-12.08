@@ -16,6 +16,9 @@ from election.models.config import (
 )
 
 
+# Turn pandas and NumPy values into ordinary Python values so tracking can save them
+# as JSON. The settings search also uses this to recognise a combination it already
+# tried.
 def json_value(value):
     if isinstance(value, dict):
         return {str(k): json_value(v) for k, v in value.items()}
@@ -28,6 +31,9 @@ def json_value(value):
     return value
 
 
+# Make a fingerprint of a table's contents and column types. Data preparation uses
+# it to check saved datasets, and tuning uses it to recognise repeated training and
+# validation splits.
 def data_identity(data):
     """Content identity, not a dataset upload or a promise of data preservation."""
     digest = sha256(pd.util.hash_pandas_object(data, index=False).values.tobytes())
@@ -36,6 +42,8 @@ def data_identity(data):
     return digest.hexdigest()
 
 
+# Check the election years and keep rows with a known winner. The tuning and
+# evaluation functions use this before splitting the data.
 def prepared_frame(data):
     missing = {'election', 'winner'} - set(data.columns)
     if missing:
@@ -51,6 +59,9 @@ def prepared_frame(data):
     return frame
 
 
+# Give the evaluator two tables: earlier elections for training and the chosen
+# election for scoring. An optional cutoff limits how recent the training data can
+# be.
 def split_before_election(data, election, *, training_cutoff=None):
     years = pd.to_numeric(data.election, errors='raise')
     eligible = years < election
@@ -63,11 +74,15 @@ def split_before_election(data, election, *, training_cutoff=None):
     return train, test
 
 
+# Look up which earlier elections to use for choosing settings. The evaluator calls
+# this for each election it scores.
 def _inner_elections(schedule, outer):
     mapping = schedule['inner_elections']
     return mapping.get(outer, mapping.get(str(outer), []))
 
 
+# Check that the planned elections exist and that each scoring election comes after
+# its training elections. The full evaluation calls this before starting the search.
 def validate_schedule(data, schedule):
     frame = prepared_frame(data)
     outer = schedule['outer_elections']
@@ -94,10 +109,19 @@ def validate_schedule(data, schedule):
 
 
 def parameter_combinations(hyperparameter_candidates):
-    """Use existing ParameterGrid ordering for deterministic first-maximum ties."""
+    """List every possible combination of the supplied model settings.
+
+    For example, two tree depths and three tree counts give six combinations.
+    Use this to inspect the available combinations. Tests use it to check
+    how many combinations each adapter defines. The training search samples
+    settings separately through Optuna.
+    """
     return [deepcopy(values) for values in ParameterGrid(hyperparameter_candidates)]
 
 
+# Call a model function with the settings for one split and check that it returns a
+# valid accuracy. Both the settings search and the final fit for each held-out
+# election use this.
 def _evaluate(model_function, training, test, parameters, **options):
     # Plain three-argument user functions also work. Built-ins accept transient
     # checkpoint records for refits and can return a richer internal dictionary.
@@ -113,12 +137,17 @@ def _evaluate(model_function, training, test, parameters, **options):
     return {**result, 'accuracy': float(score)}
 
 
+# Ask Optuna to pick one allowed value for each setting. The search calls this at
+# the start of each trial.
 def suggest_parameters(trial, hyperparameter_candidates):
     """Sample any model's existing discrete search space through one interface."""
     return {name: trial.suggest_categorical(name, list(values))
             for name, values in sorted(hyperparameter_candidates.items())}
 
 
+# Try model settings on earlier elections and keep the settings with the best
+# average accuracy. The full evaluation calls this before fitting for each election
+# it scores.
 def tune_hyperparameters(model_function, hyperparameter_candidates, data, inner_elections,
                          *, training_cutoff=None, fixed_settings=None, verbose=True,
                          _fit_cache=None, n_trials=30, random_seed=42):
@@ -145,6 +174,8 @@ def tune_hyperparameters(model_function, hyperparameter_candidates, data, inner_
     fit_cache = {} if _fit_cache is None else _fit_cache
     last_progress = perf_counter()
 
+    # Score one set of settings across the earlier elections. Optuna calls this once
+    # per trial, and repeated settings can reuse scores from an identical split.
     def objective(trial):
         nonlocal last_progress
         candidate = suggest_parameters(trial, hyperparameter_candidates)
@@ -185,6 +216,9 @@ def tune_hyperparameters(model_function, hyperparameter_candidates, data, inner_
     return deepcopy(study.best_trial.user_attrs['evaluation'])
 
 
+# Run one model through a full evaluation schedule. The pipeline uses this for
+# historical comparisons and for 2024, tuning on earlier elections before scoring
+# each held-out election.
 def nested_cv(model_function, hyperparameter_candidates, data, *, model_id, metadata=None,
               schedule=MODEL_COMPARISON_SCHEDULE, tracking=None, output_dir=None, verbose=True,
               n_trials=30, random_seed=42):

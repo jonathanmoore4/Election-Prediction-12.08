@@ -35,6 +35,8 @@ LEARNING_RATES = (0.1, 0.2, 0.3, 0.5)
 HIDDEN_SIZES = (32, 16)  # Number of neurons in the two hidden layers.
 
 
+# Build the steps that fill missing inputs, scale numbers and encode categories.
+# Each network's training function fits its own copy.
 def make_preprocessor() -> Pipeline:
     """Create preprocessing to fit on training rows and reuse for prediction."""
     return Pipeline([("missing_data", missing_data_module.ElectionImputer()), ("features", ColumnTransformer([
@@ -56,6 +58,8 @@ def make_preprocessor() -> Pipeline:
     ]))])
 
 
+# Convert prepared inputs into a table of numbers PyTorch can read. The network
+# training and prediction helpers both use this.
 def as_features(matrix: NDArray[Any] | sparse.spmatrix) -> torch.Tensor:
     """Convert sklearn's feature matrix into a dense float32 PyTorch tensor."""
     # One-hot encoding can produce sparse matrices; these linear layers need dense input.
@@ -68,9 +72,13 @@ def as_features(matrix: NDArray[Any] | sparse.spmatrix) -> torch.Tensor:
     return torch.from_numpy(array)
 
 
+# Define the layers for a single network. The shared training function builds one
+# network per seed for NN01, NN02 and NN03.
 class NeuralNetwork(nn.Module):
     """CPU classifier trained with cross-entropy on raw logits."""
 
+    # Create the requested hidden layers and one output per party when the training
+    # function starts a new network.
     def __init__(self, input_dim: int, num_classes: int,
                  hidden_sizes: tuple[int, ...] | None = None) -> None:
         super().__init__()
@@ -85,11 +93,15 @@ class NeuralNetwork(nn.Module):
         layers.append(nn.Linear(input_dim, num_classes))
         self.layers = nn.Sequential(*layers)
 
+    # Pass the inputs through the layers to produce raw party scores. PyTorch calls
+    # this during training and prediction.
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         # Calling network(X) passes the rows through every layer in sequence.
         return self.layers(X)
 
 
+# Describe the dictionary returned by training one network. The evaluator uses these
+# records to choose later training lengths.
 class TrainingRecord(TypedDict):
     """Diagnostics for one seeded training run."""
 
@@ -104,9 +116,13 @@ class TrainingRecord(TypedDict):
     duration: NotRequired[int]
 
 
+# Hold the group of independently trained networks and their preprocessing. The
+# shared scorer uses this class, and NN02 and NN03 extend it.
 class NeuralNetworkModel(custom_model_module.custom_model):
     """Own only this fit's ten networks, preprocessing and training records."""
 
+    # Set the layer sizes, learning rates and party labels when the scorer creates a
+    # fresh ensemble.
     def __init__(self, *, hidden_sizes=None, learning_rates=None,
                  name='NN01: 32/16 validation-selected rate', class_labels=None):
         super().__init__(name)
@@ -117,7 +133,10 @@ class NeuralNetworkModel(custom_model_module.custom_model):
         self.preprocessors = []
         self.label_encoder = None
 
+    # Train one network per seed using either a validation election or a fixed
+    # training length. The shared scorer calls this before making predictions.
     def train(self, data, configuration=None, fit_context=None):
+        # Each fit uses either a validation election or a fixed duration for every seed.
         context = fit_context or custom_model_module.fit_context(classes=self.class_labels)
         custom_model_module.validate_fit(data, context)
         parameters = dict(hidden_sizes=self.hidden_sizes, learning_rate=self.learning_rates[0],
@@ -131,6 +150,7 @@ class NeuralNetworkModel(custom_model_module.custom_model):
             raise ValueError('A neural refit requires a derived duration for every seed.')
         if context['validation'] is not None and context['durations']:
             raise ValueError('Supply validation OR refit durations, not both.')
+        # Build an ensemble of independently trained networks with a common label encoding.
         encoder = LabelEncoder().fit(list(context['classes']))
         networks, preprocessors, runs = [], [], []
         for seed in seeds:
@@ -149,19 +169,25 @@ class NeuralNetworkModel(custom_model_module.custom_model):
             networks.append(network)
             preprocessors.append(preprocessor)
             runs.append(run)
+        # Keep each network paired with the preprocessing learned for that seed.
         self.networks, self.preprocessors = networks, preprocessors
         self.label_encoder = encoder
         self.selected_learning_rate = parameters['learning_rate']
         self.hidden_sizes = tuple(parameters['hidden_sizes'])
         return self._record(data, parameters, context, runs)
 
+    # Average the party probabilities across the networks. The inherited winner
+    # prediction method uses this average.
     def predict_proba(self, data):
         if self.label_encoder is None:
             raise RuntimeError('Call train() before predicting.')
         if data.empty:
             return np.empty((0, len(self.classes_)))
+        # Average the aligned party probabilities across all ensemble members.
         return np.mean(list(self.member_probabilities(data).values()), axis=0)
 
+    # Return each network's probabilities separately. The ensemble uses them to
+    # compute its average, and callers can inspect them individually.
     def member_probabilities(self, data):
         if self.label_encoder is None:
             raise RuntimeError('Call train() before predicting.')
@@ -174,6 +200,8 @@ class NeuralNetworkModel(custom_model_module.custom_model):
         }
 
 
+# Prepare the inputs and convert one network's raw scores into probabilities.
+# member_probabilities calls this for each network.
 def _probabilities(network, preprocessor, data):
     """Evaluate a checkpoint with its training-only preprocessing."""
     features = as_features(preprocessor.transform(data))
@@ -182,6 +210,8 @@ def _probabilities(network, preprocessor, data):
         return torch.softmax(network(features), dim=1).numpy()
 
 
+# Train a single seeded network. The ensemble calls this to restore its best
+# validation checkpoint or train for a fixed number of passes through the data.
 def _train_network(
     training: pd.DataFrame, validation: pd.DataFrame | None,
     label_encoder: LabelEncoder, seed: int, epochs: int, learning_rate: float,
@@ -262,6 +292,9 @@ def _train_network(
     return network, preprocessor, record
 
 
+# Find the middle best training length across earlier elections for each seed.
+# evaluate_neural uses these lengths to train fresh networks for a held-out
+# election.
 def median_refit_durations(records):
     """Original per-seed median best epoch, rounded halves up (minimum one)."""
     import math
@@ -271,6 +304,7 @@ def median_refit_durations(records):
     seed_sets = [{run['seed'] for run in record['runs']} for record in records]
     if not seed_sets[0] or any(seeds != seed_sets[0] for seeds in seed_sets):
         raise ValueError('Every inner election must have the same neural seeds.')
+    # Summarise the best epoch across earlier validation elections separately for each seed.
     durations = {}
     for seed in sorted(seed_sets[0]):
         epochs = []
@@ -283,6 +317,8 @@ def median_refit_durations(records):
     return durations
 
 
+# Describe the network architecture, training rules and allowed settings. All three
+# neural adapters use this for evaluation and tracking.
 def training_metadata(model_id, hidden_sizes):
     """Fixed existing ensemble/checkpoint protocol, shared by the three NNs."""
     settings = dict(hidden_sizes=hidden_sizes, seeds=SEEDS, batch_size=BATCH_SIZE,
@@ -299,6 +335,8 @@ def training_metadata(model_id, hidden_sizes):
                     refit='all history; per-seed median best inner epoch rounded halves up'))
 
 
+# Choose whether to use a validation election or previously learned training
+# lengths, then call the shared scorer. NN01, NN02 and NN03 all use this helper.
 def evaluate_neural(factory, metadata, train_data, test_data, hyperparameters, *,
                     fit_records=None, cache=None, return_details=False, output_dir=None, return_model=False):
     """Inner test selects checkpoints; outer/final test never enters training."""
@@ -313,10 +351,13 @@ def evaluate_neural(factory, metadata, train_data, test_data, hyperparameters, *
                         return_details=return_details, output_dir=output_dir, return_model=return_model)
 
 
+# Expose the candidate learning rates and record the architecture and training protocol.
 nn01hyperparameters = {'learning_rate': list(LEARNING_RATES)}
 TRAINING_METADATA = training_metadata('nn01', HIDDEN_SIZES)
 
 
+# Evaluate the 32/16 network variant on a supplied split. The evaluator calls this
+# entry point when it runs NN01.
 def NN01(train_data, test_data, hyperparameters, *, fit_records=None,
           cache=None, return_details=False, output_dir=None, return_model=False):
     """Preserve inner checkpoint selection and full-history median-duration refits."""

@@ -12,6 +12,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
+# Baseline inputs describing region, previous results and national polling.
 FEATURE_COLUMNS = [
     "country/region",
     "previous_winning_party_last_election_vote_share",
@@ -34,6 +35,8 @@ NUMERIC_COLUMNS = [
 ]
 
 
+# Build and fit a random forest with filled numeric inputs and encoded categories.
+# This adapter's fit_pipeline method calls it with the requested settings.
 def train_random_forest(data: pd.DataFrame, configuration=None) -> Pipeline:
     """Return a fitted Pipeline predicting winner labels, including 'oth'.
 
@@ -43,6 +46,7 @@ def train_random_forest(data: pd.DataFrame, configuration=None) -> Pipeline:
     The input dataframe is not modified.
     """
     training = data.dropna(subset=["winner"])
+    # Encode categories and fill missing numbers. Tree splits use the original numeric scale.
     preprocessing = ColumnTransformer([
         ("categorical", Pipeline([
             ("impute", SimpleImputer(strategy="constant", fill_value="__MISSING__", keep_empty_features=True)),
@@ -50,6 +54,7 @@ def train_random_forest(data: pd.DataFrame, configuration=None) -> Pipeline:
         ]), CATEGORICAL_COLUMNS),
         ("numeric", SimpleImputer(strategy="median"), NUMERIC_COLUMNS),
     ])
+    # Bundle training-fitted preprocessing and the forest into one prediction pipeline.
     model = Pipeline([
         ("missing_data", missing_data_module.ElectionImputer()),
         ("preprocessing", preprocessing),
@@ -59,22 +64,29 @@ def train_random_forest(data: pd.DataFrame, configuration=None) -> Pipeline:
     return model
 
 
+# Starting forest settings used when the evaluator has supplied no override.
 FOREST_DEFAULTS = dict(n_estimators=300, max_depth=None, min_samples_leaf=1,
                        max_features='sqrt', min_samples_split=2, bootstrap=True,
                        criterion='gini', class_weight=None, random_state=42, n_jobs=1)
 
 
+# Connect this model's inputs and settings to the shared PipelineModel. The scoring
+# helper creates one instance per fit.
 class RandomForestModel(pipeline_model_module.PipelineModel):
     feature_columns = FEATURE_COLUMNS
     defaults = FOREST_DEFAULTS
 
+    # Set the display name when the scoring helper creates a fresh model.
     def __init__(self):
         super().__init__('Random Forest')
 
+    # Call this adapter's fitting helper. PipelineModel.train uses the returned
+    # pipeline for later predictions.
     def fit_pipeline(self, data, parameters):
         return train_random_forest(data, parameters)
 
 
+# The evaluator samples these candidate values. Metadata describes the fit for recording.
 randomforesthyperparameters = {'max_depth': [5, 10, None], 'min_samples_leaf': [1, 5, 10], 'max_features': ['sqrt', 0.5]}
 TRAINING_METADATA = {
     'model_id': 'random_forest',
@@ -86,9 +98,12 @@ TRAINING_METADATA = {
 }
 
 
+# Fit and score this model for the supplied election split. The evaluator calls this
+# entry point for each set of settings it needs to score.
 def RandomForest(train_data, test_data, hyperparameters, *, fit_records=None,
            cache=None, return_details=False, output_dir=None, return_model=False):
     """Fit one configuration and score known winners; no MLflow operations."""
+    # Use the shared entry point for fitting, scoring and optional prediction exports.
     from election.models.model_function import evaluate_fit
     return evaluate_fit(RandomForestModel, train_data, test_data, hyperparameters,
                         metadata=TRAINING_METADATA,

@@ -4,6 +4,8 @@ import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 
 
+# Learn how to fill gaps in election predictors using the training rows. Model
+# pipelines and the conditional role mapper use this helper.
 class ElectionImputer(TransformerMixin, BaseEstimator):
     """Fill previous winners using the preceding available election's seat mode.
 
@@ -11,6 +13,8 @@ class ElectionImputer(TransformerMixin, BaseEstimator):
     Labels passed to transform are never inspected. Numeric medians are fitted
     on training rows only; entirely missing numeric columns use zero.
     """
+    # Learn past winner patterns and typical numeric values. The pipeline or role
+    # mapper calls this with the training rows.
     def fit(self, X, y=None):
         years = pd.to_numeric(X['election'])
         labels = X['winner'] if 'winner' in X else y
@@ -36,6 +40,8 @@ class ElectionImputer(TransformerMixin, BaseEstimator):
             self.medians_[column] = values.median() if len(values) else 0.0
         return self
 
+    # Apply the learned fills to a table. The pipeline or role mapper calls this
+    # when preparing training or prediction rows.
     def transform(self, X):
         result = X.copy()
         result["previous_winner"] = result.previous_winner.astype(object)

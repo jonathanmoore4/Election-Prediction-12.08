@@ -2,6 +2,8 @@
 from election.models.tracking import latest_completed_evaluations
 
 
+# Rank compatible saved runs by average historical accuracy and report the winner
+# and any missing results. The pipeline's comparison stage calls this.
 def compare_models(*, model_ids, compatibility, tracking):
     records = latest_completed_evaluations(
         model_ids=model_ids, compatibility=compatibility, tracking=tracking)
