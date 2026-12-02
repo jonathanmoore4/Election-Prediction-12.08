@@ -5,6 +5,7 @@ This guide describes the entire implemented process: setup, source ingestion, Po
 ## Reading guide
 
 - [Quick start](#quick-start), [package and development](#package-and-development), and [independent stages](#run-stages-independently).
+- [Update a model and rerun selection](#update-a-model-and-rerun-selection).
 - [Preparation and stored data](#preparation-and-stored-data): sources, PostgreSQL snapshots and integrity checks.
 - [Saved 2024 accuracy history](#saved-2024-accuracy-history): print completed MLflow results.
 - [Nested cross-validation](#nested-cross-validation): the two loops and their flowchart.
@@ -36,6 +37,20 @@ For foreground MLflow, stop the managed background server once with
 running. The stop-mlflow command manages only the script's background process.
 The environment script preserves database credentials, artifact paths and
 Codespaces access settings without modifying the private configuration files.
+
+In an already configured Codespace, run `uv sync --extra notebooks` and use
+the foreground startup above or start both services with
+`setup/mlflow-services.sh start`. Forward port 5000 privately in Codespaces to
+open MLflow. If MLflow is running in the foreground, open a second Bash terminal
+at the repository root and run:
+
+```bash
+source setup/environment.sh
+uv run python -m election.pipeline.run_pipeline all
+```
+
+For an executable standalone script, run `uv run path/to/script.py`. Modules
+that only define functions need a caller or executable entry point.
 
 Open [00_run_pipeline.ipynb](../notebooks/00_run_pipeline.ipynb) and run all cells. Start Jupyter from the repository root or a directory within it. The notebook downloads the configured sources, checks the supplied local workbook, prepares features, compares all candidates and fits the selected procedure for 2024. It then predicts every test row, scores rows with known winners and displays a confusion matrix.
 
@@ -141,7 +156,7 @@ uv run python -m election.pipeline.run_pipeline final
 Use the MLflow UI to compare accuracy metrics and open `evaluation.json` for
 saved settings, inner scores, training history and data references. Final runs
 also contain `test_confusion_matrix.png` in Artifacts. Filter by
-`tags.purpose = 'final_evaluation'` for 2024 results.
+`tags.purpose = 'final_evaluation'` and compare `accuracy_2024` for 2024 results.
 
 ### Run the complete pipeline
 
@@ -200,6 +215,44 @@ The pipeline stage commands print their result dictionaries as JSON. Inspect sav
 in the manifest's PostgreSQL schema, in `train_data` and `test_data`; preparation
 saves metadata rather than CSV copies. The Python API remains available for
 programmatic use, including external CSV inputs.
+
+## Update a model and rerun selection
+
+After editing a model, rerun its nested historical evaluation, review the updated
+ranking, and evaluate the winner on 2024.
+
+```bash
+uv run python -m election.pipeline.run_pipeline evaluate --model random_forest
+uv run python -m election.pipeline.run_pipeline compare
+uv run python -m election.pipeline.run_pipeline final
+```
+
+The `final` stage repeats the comparison and retunes and refits the winner
+through 2019 even when the same model wins again. A newer compatible historical
+result takes precedence even if its score is lower. Rerun edited models
+explicitly because the pipeline has no code-change detection or pending
+evaluation status. See [Run the complete pipeline](#run-the-complete-pipeline)
+for a full refresh and [Reuse preparation and saved historical evaluations](#reuse-preparation-and-saved-historical-evaluations)
+for running just comparison and final evaluation together.
+
+Stage invocations share the configured MLflow experiment, which defaults to
+`election-prediction`. Each execution parent groups the stages run in that
+invocation. Reused results stay under their original parents, and earlier runs
+remain available. Only the final evaluation logs a fitted model and confusion
+matrix. Predictions are refreshed under `outputs/reports/` by default.
+Individual Optuna trials are excluded from tracking.
+
+From Python, import `election.pipeline.run_pipeline` and call
+`evaluate_models(prepared, model_ids=["random_forest"])`,
+`compare_recorded(prepared)`, and
+`evaluate_final(prepared, output_dir="outputs")`. To select an explicit
+historical run from the terminal, pass `--selection-run HISTORICAL_RUN_ID`
+to `final`.
+
+The final evaluation summary contains the `model_uri` (`models:/MODEL_ID`).
+Load it with `mlflow.pyfunc.load_model(model_uri)` and call
+`predict(dataframe)` with the model's predictors and election year to get
+predicted winner labels.
 
 ## Preparation and stored data
 
